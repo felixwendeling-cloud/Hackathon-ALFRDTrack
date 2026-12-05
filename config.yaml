@@ -41,6 +41,7 @@ cash_optimization:
   enabled: false
   buffer_rule: "rolling_30d_max_outflow"
   buffer_window_days: 30
+  min_buffer_floor: 0.0        # minimum cash to retain, in GBP
   rate: 0.045                  # indicative annualised yield
   k: 2.0                       # buffer multiplier on 7-day backtest MAE
   horizons: [7, 30, 90]

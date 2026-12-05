@@ -280,6 +280,13 @@ def _rolling_outflow_buffer(
     return max(0.0, -float(rolling_net.at[end])), start.date().isoformat(), end.date().isoformat()
 
 
+def _cash_buffer_floor(settings: dict, override: float | None = None) -> float:
+    floor = float(settings.get("min_buffer_floor", 0.0) if override is None else override)
+    if not isfinite(floor) or floor < 0:
+        raise ValueError("Minimum cash buffer floor must be finite and nonnegative")
+    return floor
+
+
 def cash_optimization() -> dict:
     config = _config()
     settings = config["cash_optimization"]
@@ -296,6 +303,7 @@ def cash_optimization() -> dict:
             "rate": rate,
             "edge": None,
         }
+    floor = _cash_buffer_floor(settings)
     transactions = _prepare(load_transactions())
     k = float(settings["k"])
     horizons = sorted(settings.get("horizons", (7, 30, 90)), reverse=True)
@@ -318,6 +326,8 @@ def cash_optimization() -> dict:
     else:
         raise ValueError(f"Unknown cash buffer rule: {buffer_rule!r}")
 
+    computed_buffer = buffer
+    buffer = max(computed_buffer, floor)
     ladder = []
     low_dates = []
     total_investable = 0.0
@@ -373,6 +383,8 @@ def cash_optimization() -> dict:
         "total_horizon_gain": total_horizon_gain,
         "buffer": buffer,
         "buffer_rule": buffer_rule,
+        "min_buffer_floor": floor,
+        "buffer_floor_applied": floor > computed_buffer,
         "rate": rate,
         "edge": {
             "edge_id": "edge-idle-cash",
@@ -384,6 +396,8 @@ def cash_optimization() -> dict:
             "source_tx_ids": source_tx_ids,
             "stats": {
                 "buffer": buffer, "buffer_rule": buffer_rule, "rate": rate,
+                "computed_buffer": computed_buffer, "min_buffer_floor": floor,
+                "buffer_floor_applied": floor > computed_buffer,
                 "buffer_window_start": buffer_window_start, "buffer_window_end": buffer_window_end,
                 "k": k, "mae_7d": mae_7d, "total_investable": total_investable,
                 "total_horizon_gain": total_horizon_gain, "horizons": horizons,

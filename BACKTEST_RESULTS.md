@@ -486,6 +486,60 @@ balances; the weekday comparison does not validate a safer policy.
 
 Reproduce: `python -c 'from pprint import pprint; from src.backtest import backtest_idle_cash; [pprint(backtest_idle_cash(i)) for i in range(7)]'`.
 
+## Minimum idle cash buffer floor
+
+A floor leaves more money available in the existing bank account instead of
+locking it away. Each simulated decision still uses only bank lines known at
+that day's close: the effective buffer is the larger of the chosen fixed
+floor and the worst complete 30-day net outflow observed so far. The forecast,
+seven-day terms, 4.5% gross interest assumption, and lookback are unchanged.
+Each floor was tested on all seven weekday schedules, with 21 decisions per
+schedule. Idle cash remains disabled by default and the configured floor is £0.
+
+### Tuesday schedule
+
+The breach columns count funded lockups; the lowest available cash includes
+all 21 lockups, including those where nothing was placed.
+
+| Floor | Funded / 21 | Average funded placement | Gross interest | Below zero | Below effective buffer | Lowest available cash |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| £0 | 20 | £15,957.51 | £275.43 | 6 | 11 | −£4,608.60 |
+| £2,500 | 20 | £14,457.51 | £249.54 | 3 | 11 | −£2,108.60 |
+| £5,000 | 20 | £12,957.51 | £223.65 | 0 | 11 | £391.40 |
+| £7,500 | 20 | £11,232.40 | £193.87 | 0 | 11 | £2,107.48 |
+| £10,000 | 19 | £10,067.11 | £165.07 | 0 | 10 | £2,107.48 |
+| £12,500 | 17 | £8,975.74 | £131.69 | 0 | 9 | £2,107.48 |
+| £15,000 | 16 | £7,091.77 | £97.92 | 0 | 8 | £4,061.21 |
+
+### All seven starting weekdays
+
+Each interest range shows the lowest and highest schedule totals. Shortfalls
+are counts of lockups, not individual days. The different schedules overlap,
+so counts across all seven are not independent events.
+
+| Floor | Min gross interest | Max gross interest | Below-zero lockups (all schedules) | Weekdays with no below-zero lockups | Worst available cash |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| £0 | £258.74 | £275.43 | 38 | 0 / 7 | −£12,107.65 |
+| £2,500 | £235.00 | £249.54 | 14 | 0 / 7 | −£9,607.65 |
+| £5,000 | £211.08 | £223.65 | 9 | 1 / 7 | −£7,107.65 |
+| £7,500 | £182.99 | £193.87 | 5 | 3 / 7 | −£4,607.65 |
+| £10,000 | £155.32 | £165.07 | 1 | 6 / 7 | −£2,107.65 |
+| £12,500 | £123.80 | £134.00 | 0 | 7 / 7 | £392.35 |
+| £15,000 | £91.15 | £100.27 | 0 | 7 / 7 | £2,892.35 |
+
+**Verdict:** £5,000 was the lowest floor tested that eliminated negative
+balances on Tuesdays, but nine lockups still went negative across the other
+weekday schedules. £12,500 was the lowest floor tested that eliminated
+negative balances on all seven schedules. It earned £131.69 gross on
+Tuesdays versus £275.43 with no floor, and the worst daily margin across
+all schedules was only £392.35. A £15,000 floor kept a wider margin but
+earned less. These are results from one historical period; neither floor
+guarantees enough cash for future payments or that actual balances will
+remain above the effective buffer. Keep live investment recommendations off.
+
+Reproduce any schedule with `backtest_idle_cash(start_offset, min_buffer_floor=12500)`
+from `src.backtest`, using offsets 0–6 for Tuesday through Monday.
+
 ## Reproduce
 
 ```sh

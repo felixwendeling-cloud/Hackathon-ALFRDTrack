@@ -6,7 +6,7 @@ from statistics import fmean, pstdev
 import pandas as pd
 
 from .forecast import (
-    _config, _daily_balances, _fit_patterns, _prepare, _project, _rolling_outflow_buffer,
+    _cash_buffer_floor, _config, _daily_balances, _fit_patterns, _prepare, _project, _rolling_outflow_buffer,
     _scheduled_flows, load_transactions,
 )
 
@@ -200,14 +200,15 @@ def backtest_summary() -> dict:
     }
 
 
-def _idle_cash_decision(history: pd.DataFrame, as_of: pd.Timestamp, config: dict) -> dict:
+def _idle_cash_decision(history: pd.DataFrame, as_of: pd.Timestamp, config: dict, floor: float) -> dict:
     days = 7
     settings = config["cash_optimization"]
     today = float(_daily_balances(history, config["forecast"]["start_balance"]).iloc[-1])
     window_history = pd.concat([
         history[["date", "amount"]], pd.DataFrame({"date": [as_of], "amount": [0.0]}),
     ], ignore_index=True)
-    buffer, _, _ = _rolling_outflow_buffer(window_history, settings["buffer_window_days"])
+    computed_buffer, _, _ = _rolling_outflow_buffer(window_history, settings["buffer_window_days"])
+    buffer = max(computed_buffer, floor)
     end = as_of + days * DAY
     dates = pd.date_range(as_of + DAY, end)
     flows = _scheduled_flows(_fit_patterns(history, config), as_of, end)
@@ -215,21 +216,23 @@ def _idle_cash_decision(history: pd.DataFrame, as_of: pd.Timestamp, config: dict
     amount = max(0.0, round(min(today, float(forecast.min())) - buffer, 2))
     return {
         "date": as_of.date().isoformat(), "buffer": buffer, "balance_at_decision": today,
+        "computed_buffer": computed_buffer, "buffer_floor_applied": floor > computed_buffer,
         "forecast_balances": forecast.tolist(), "amount_invested": amount,
         "interest": amount * float(settings["rate"]) * days / 365,
     }
 
 
-def backtest_idle_cash(start_offset: int = 0) -> dict:
+def backtest_idle_cash(start_offset: int = 0, *, min_buffer_floor: float | None = None) -> dict:
     if not 0 <= start_offset < 7:
         raise ValueError("Start offset must be between zero and six days")
     history = _prepare(load_transactions())
     config = _config()
+    floor = _cash_buffer_floor(config["cash_optimization"], min_buffer_floor)
     actual = _daily_balances(history, config["forecast"]["start_balance"])
     first = actual.index[0] + (config["cash_optimization"]["buffer_window_days"] - 1 + start_offset) * DAY
     decisions = []
     for as_of in pd.date_range(first, actual.index[-1] - 7 * DAY, freq=7 * DAY):
-        decision = _idle_cash_decision(history[history["date"] <= as_of], as_of, config)
+        decision = _idle_cash_decision(history[history["date"] <= as_of], as_of, config, floor)
         lockup = actual.loc[as_of + DAY:as_of + 7 * DAY]
         available = (lockup - decision["amount_invested"]).round(2)
         low = available.idxmin()
@@ -253,6 +256,7 @@ def backtest_idle_cash(start_offset: int = 0) -> dict:
     invested = [d for d in decisions if d["amount_invested"] > 0]
     return {
         "first_decision_date": first.date().isoformat() if decisions else None,
+        "min_buffer_floor": floor,
         "decisions": decisions,
         "decision_count": len(decisions), "investment_count": len(invested),
         "total_interest": sum(d["interest"] for d in decisions),

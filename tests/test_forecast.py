@@ -434,7 +434,8 @@ def test_idle_cash_uses_monthly_outflow_if_mae_is_not_finite(monkeypatch, config
 
 
 @pytest.mark.usefixtures("enabled_cash")
-def test_idle_cash_uses_worst_complete_30_day_net_outflow(monkeypatch, config):
+@pytest.mark.parametrize(("floor", "buffer"), [(0, 1_350), (1_000, 1_350), (1_500, 1_500)])
+def test_idle_cash_uses_worst_complete_30_day_net_outflow(monkeypatch, config, floor, buffer):
     frame = transactions(
         ("2026-01-01", 800, "receipt"), ("2026-01-03", 200, "other receipt"),
         ("2026-01-04", -700, "supplier"), ("2026-01-04", 50, "refund"),
@@ -442,10 +443,14 @@ def test_idle_cash_uses_worst_complete_30_day_net_outflow(monkeypatch, config):
         ("2026-02-03", 200, "customer"), ("2026-02-05", 800, "late receipt"),
     )
     monkeypatch.setattr(forecast, "load_transactions", lambda: frame)
+    config["cash_optimization"]["min_buffer_floor"] = floor
 
     result = forecast.cash_optimization()
 
-    assert result["buffer"] == 1_350.0
+    assert result["buffer"] == buffer
+    assert result["min_buffer_floor"] == floor
+    assert result["buffer_floor_applied"] is (floor > 1_350)
+    assert result["edge"]["stats"]["computed_buffer"] == 1_350
     assert result["buffer_rule"] == "rolling_30d_max_outflow"
     assert result["edge"]["stats"]["buffer_window_start"] == "2026-01-04"
     assert result["edge"]["stats"]["buffer_window_end"] == "2026-02-02"
@@ -529,25 +534,33 @@ def test_supplier_payment_timing_prioritizes_references_and_skips_other_invoice_
     ]
 
 
-def test_idle_cash_backtest_decision_cannot_see_future_flows_or_balances(monkeypatch, config):
+@pytest.mark.parametrize(("configured_floor", "override", "buffer"), [
+    (0, None, 300), (200, None, 300), (350, None, 350), (350, 500, 500), (350, 0, 300),
+])
+def test_idle_cash_backtest_decision_cannot_see_future_flows_or_balances(
+    monkeypatch, config, configured_floor, override, buffer,
+):
     frame = transactions(
         ("2026-01-01", -100, "rent"), ("2026-01-08", -100, "rent"),
         ("2026-01-15", -100, "rent"), ("2026-01-30", 0, "marker"), ("2026-02-06", 0, "marker"),
     ).assign(balance=float("nan"))
     shock = transactions(("2026-01-31", -10_000, "rent")).assign(balance=-50_000)
     config["forecast"]["start_balance"] = 1_000
+    config["cash_optimization"]["min_buffer_floor"] = configured_floor
     monkeypatch.setattr(backtest, "load_transactions", lambda: frame)
-    before, = backtest.backtest_idle_cash()["decisions"]
+    before, = backtest.backtest_idle_cash(min_buffer_floor=override)["decisions"]
     monkeypatch.setattr(backtest, "load_transactions", lambda: pd.concat([shock, frame], ignore_index=True))
-    after, = backtest.backtest_idle_cash()["decisions"]
+    after, = backtest.backtest_idle_cash(min_buffer_floor=override)["decisions"]
 
     for key in ("date", "buffer", "balance_at_decision", "forecast_balances", "amount_invested", "interest"):
         assert before[key] == after[key]
     assert after["date"] == "2026-01-30"
-    assert after["buffer"] == 300
+    assert after["computed_buffer"] == 300
+    assert after["buffer"] == buffer
+    assert after["buffer_floor_applied"] is (buffer > 300)
     assert after["forecast_balances"] == [700, 700, 700, 700, 700, 600, 600]
-    assert after["amount_invested"] == 300
-    assert after["min_available_balance"] == -50_300
+    assert after["amount_invested"] == 600 - buffer
+    assert after["min_available_balance"] == -50_000 - after["amount_invested"]
     assert after["below_zero_dates"][0] == "2026-01-31"
 
 
